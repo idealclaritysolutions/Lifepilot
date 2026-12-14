@@ -982,6 +982,11 @@ export function ChatView(props: Props) {
         // keyword matching on "today"/"top", and on the free plan
         // the model's answer was replaced with a paywall upsell.)
         searchAction = undefined
+        if (isSearchPreamble(response.message)) {
+          // The model still tried to search and left no real answer
+          // behind — regenerate one from the user's own data.
+          response = await generateAIResponse(message + '\n[Answer from the user\'s own data in your context — their board, habits, goals, and people above. Do not suggest a web search.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
+        }
       } else if (!searchAction && routing === 'search') {
         searchAction = { type: 'web_search' as const, payload: { query: buildSearchQuery(message) } }
       } else if (!searchAction && /can'?t (?:browse|search|access)|don'?t have (?:access|real.time|the ability)|unable to (?:search|browse|access)/i.test(response.message)) {
