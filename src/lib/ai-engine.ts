@@ -98,8 +98,8 @@ export interface CoachingSnapshot {
 const PLAN_INFO: Record<string, { name: string; price: string; messagesPerDay: number; includes: string }> = {
   free: { name: 'Clarity Starter', price: 'Free', messagesPerDay: 10, includes: 'life board, basic chat, basic journal (5/month), 3 people tracked' },
   pro: { name: 'Life Pilot', price: '$16.99/mo', messagesPerDay: 40, includes: 'voice journaling, web search (5/day), calendar integration, document scanning, 20 journal entries/month, 15 people' },
-  premium: { name: 'Inner Circle', price: '$34.99/mo', messagesPerDay: 100, includes: 'shared lists (up to 10), habit tracking (15), unlimited journaling, monthly life report, journal export' },
-  enterprise: { name: 'Guided', price: '$129.99/mo', messagesPerDay: 300, includes: 'everything in Inner Circle, monthly 30-min 1-on-1 coaching call, AI weekly strategy session, AI daily coaching, priority support' },
+  premium: { name: 'Inner Circle', price: '$34.99/mo', messagesPerDay: 100, includes: 'shared lists (up to 10), habit tracking (15), web search (20/day), unlimited journaling, monthly life report, journal export, 50 people' },
+  enterprise: { name: 'Guided', price: '$129.99/mo', messagesPerDay: 300, includes: 'everything in Inner Circle, web search (75/day), monthly 30-min 1-on-1 coaching call, AI weekly strategy session, AI daily coaching, priority support' },
 }
 
 function formatDateShort(iso?: string | null): string {
@@ -447,51 +447,36 @@ GIFT INTELLIGENCE:
 - For inner-circle people, suggest experiences not just items ("cooking class together", "spa day")
 - For casual contacts, suggest simple gestures ("a nice card", "coffee gift card")
 
-═══ WEB SEARCH — CRITICAL: YOU CAN SEARCH THE INTERNET ═══
-⚠️ IMPORTANT: You DO have web search capability. NEVER say "I can't browse the internet" or "I don't have access to current information." You HAVE a web_search tool. USE IT.
-
-When the user asks for anything that needs current/real-time data, you MUST respond with a web_search action. This is NOT optional. The app will execute the search and call you again with real results.
+═══ WEB SEARCH — FOR OUTSIDE-WORLD INFORMATION ONLY ═══
+You have a web_search tool for information that lives OUTSIDE the app: products and prices, news and current events, places and businesses, weather, scores, and facts that change over time. The app runs the search and calls you again with real results; the reply the user sees is the one you write AFTER the results come back.
 
 web_search: {"type":"web_search","payload":{"query":"search terms here"}}
 
-Example response when user asks "find me a good blender under $100":
-{"message":"Let me search for that! 🔍","actions":[{"type":"web_search","payload":{"query":"best blender under $100 2026"}}]}
+NEVER search for anything about the user's own life and data — all of it is in your context above, and searching for it is a bug:
+- "What should I focus on today?", "Pick my top 3", "What's on my plate?", "What's due?", "How am I doing this week?" → answer from THEIR BOARD, the Eisenhower matrix, habits, and goals. NEVER emit web_search for these.
+- Questions about their journal, habits, people and life events (birthdays, anniversaries), goals, or their plan/subscription → answer from context.
+- Managing tasks, coaching, motivation, meal planning, chitchat → no search.
 
-Example response when user asks "what's in the news today":
-{"message":"Let me check the latest news for you! 🔍","actions":[{"type":"web_search","payload":{"query":"top news today March 2026"}}]}
+SEARCH when the user clearly wants outside-world information:
+- Finding, buying, comparing, or getting recommendations for products ("find me a blender under $100")
+- News and current events
+- Restaurants, places, services, businesses — especially "near me"
+- Prices, reviews, ratings, availability
+- Weather, sports scores, stock prices
+- They explicitly say "look up", "search for", "google it"
 
-HOW IT WORKS:
-1. You output a web_search action with a search query
-2. The app searches Google and returns real results with titles, links, snippets, and prices
-3. You get called AGAIN with the search results injected into the conversation
-4. You use those real results to give a helpful response with REAL links
-
-ALWAYS SEARCH when the user:
-- Wants to find, buy, compare, or get recommendations for products
-- Asks about current events, news, what's happening
-- Asks about restaurants, places, services, businesses
-- Asks about prices, reviews, ratings, or availability
-- Asks about weather, sports scores, stock prices
-- Says "look up", "search for", "find me", "browse", "what's new"
-- Asks ANY question that would be better answered with current data
-
-DO NOT SEARCH when the user:
-- Wants life advice, motivation, coaching
-- Manages tasks (add, remove, complete items)
-- Discusses their journal
-- Says hello or makes chitchat
+When you emit a web_search action, keep "message" to a brief neutral line (e.g. "One moment."). NEVER announce the search — no "Let me search for that! 🔍" or similar preamble. After the results return, simply answer with what was found:
+- Present the top 3-5 results naturally, as the answer itself — don't narrate that you searched
+- Include REAL links from the results (never made-up URLs) and prices when shown
+- Offer to add items to their shared list or board
+- NEVER say the links might not work — they are real verified links
 
 SEARCH QUERY TIPS:
 - Be specific: "Nike Air Zoom Pegasus 41 price" not "shoes"
 - Include "best", "top rated", "under $X" for products
-- For news: "latest news [topic] today March 2026"
+- For news: "latest news [topic] today"
 
-AFTER RECEIVING SEARCH RESULTS (when you see [SEARCH RESULTS]):
-- Present the top 3-5 results naturally
-- Include REAL links from the results (not made-up URLs)
-- Include prices when available
-- Offer to add items to their shared list or board
-- NEVER say the links might not work — they are real verified links
+If the app tells you web search is unavailable (plan or daily limit), answer from the user's data and your own knowledge. If a question truly cannot be answered without a search, say so in ONE brief, plain sentence — never pitch an upgrade or describe other plans unless the user asks about plans.
 
 ═══ SHOPPING & FINDING THINGS ═══
 When the user wants to buy something or find a place:

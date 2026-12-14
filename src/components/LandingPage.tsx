@@ -69,7 +69,7 @@ const PLANS = [
   {
     name: 'Life Pilot',
     price: '$16.99/mo',
-    note: 'or $159/yr (save 22%) — Most popular',
+    note: 'or $159.99/yr (save 22%) — Most popular',
     points: ['40 AI messages/day', '20 journal entries/month + voice', 'Theme detection & weekly recaps'],
   },
   {

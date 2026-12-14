@@ -2,8 +2,9 @@ import { useState, useRef, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { AppState, LifeItem } from '@/App'
-import { hasFeature } from '@/App'
+import { hasFeature, effectiveTier } from '@/App'
 import { generateAIResponse, detectCategory, uid, QUICK_ACTIONS, type AIAction, type CoachingSnapshot } from '@/lib/ai-engine'
+import { classifyChatRequest, buildSearchQuery, isSearchPreamble } from '@/lib/search-routing'
 import { fetchMyCoaching } from '@/lib/admin-api'
 import { isNative, startDictation, type DictationSession } from '@/lib/native'
 import { apiBase } from '@/lib/api-base'
@@ -67,12 +68,12 @@ export function ChatView(props: Props) {
   // always has the local subscription block as its source of truth, so
   // a failed fetch changes nothing the user sees.
   useEffect(() => {
-    if (!userId || state.subscription?.tier !== 'enterprise' || coachingFetchedRef.current) return
+    if (!userId || effectiveTier(state) !== 'enterprise' || coachingFetchedRef.current) return
     coachingFetchedRef.current = true
     fetchMyCoaching()
       .then((data) => { if (data?.isGuided) coachingRef.current = data as CoachingSnapshot })
       .catch(() => {})
-  }, [userId, state.subscription?.tier])
+  }, [userId, effectiveTier(state)])
   const calendar = useCalendar()
 
   useEffect(() => {
@@ -125,7 +126,7 @@ export function ChatView(props: Props) {
       }
       actionsToRun = remaining
       const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0]
-      const hasListsAccess = state.subscription?.tier === 'premium' || state.subscription?.tier === 'enterprise'
+      const hasListsAccess = effectiveTier(state) === 'premium' || effectiveTier(state) === 'enterprise'
       let lists = sharedListsRef.current || []
       let appendedTo: string | null = null
       if (hasListsAccess && userId && lists.length === 0) {
@@ -939,12 +940,12 @@ export function ChatView(props: Props) {
     }
 
     // Check message limit for ALL tiers (no tier is unlimited now)
-    const limits = (await import('@/App')).TIER_LIMITS[state.subscription.tier]
+    const limits = (await import('@/App')).TIER_LIMITS[effectiveTier(state)]
     const planNames = (await import('@/App')).PLAN_NAMES
     const today = new Date().toDateString()
     const todayMessages = state.usageToday.date === today ? state.usageToday.messages : 0
     if (todayMessages >= limits.messagesPerDay) {
-      const tier = state.subscription.tier
+      const tier = effectiveTier(state)
       const currentPlan = planNames[tier]
       let upgradeMsg = ''
       if (tier === 'free') upgradeMsg = `Upgrade to **Life Pilot** ($16.99/mo) for 40 messages/day — your thoughts deserve space.`
@@ -964,105 +965,88 @@ export function ChatView(props: Props) {
       const sharedLists = sharedListsRef.current.map(h => ({ id: h.id, name: h.name, memberCount: h.memberCount }))
       let response = await generateAIResponse(message, state, state.chatHistory, sharedLists, undefined, coachingRef.current)
       
-      // Check if AI wants to search the web
+      // ─── Web search routing ────────────────────────────────────
+      // Requests about the user's own data (board, journal, habits,
+      // people, plan) are answered from that data — never searched,
+      // never paywalled. Only genuine external-information requests
+      // may search, and search runs silently: no announcement bubble,
+      // the reply simply answers with what was found.
+      const routing = classifyChatRequest(message)
       let searchAction = response.actions.find(a => a.type === 'web_search')
-      
-      // Fallback: detect search intent client-side if Claude didn't emit web_search
-      if (!searchAction) {
-        const lower = message.toLowerCase()
-        const searchTriggers = [
-          // Direct search requests
-          /\b(search|look up|find|browse|google|shop)\b/,
-          // Current events
-          /\b(news|current|latest|recent|today|happening|trending)\b/,
-          // Shopping intent
-          /\b(buy|purchase|price|cost|cheap|deal|discount|coupon|order|shop)\b/,
-          // Recommendations
-          /\b(best|top|recommend|suggest|compare|review|rating|rated)\b/,
-          // Location queries
-          /\b(near me|nearby|closest|where (?:can|to|is|are))\b/,
-          // Specific lookups
-          /\b(how much|what is the|who is the|when is|where is)\b/,
-          // Products and services
-          /\b(restaurant|hotel|flight|recipe|product|item|store|brand)\b/,
-        ]
-        const looksLikeSearch = searchTriggers.some(r => r.test(lower))
-        const claudeRefused = /can'?t (?:browse|search|access)|don'?t have (?:access|real.time|the ability)|not able to|no (?:internet|web)|unable to (?:search|browse|access)|training data/i.test(response.message)
-        
-        if (looksLikeSearch || claudeRefused) {
-          const searchQuery = message.replace(/^(can you |please |could you |help me |i want to |i need to |i'd like to )/i, '').trim()
-          searchAction = { type: 'web_search' as const, payload: { query: searchQuery } }
-        }
+
+      if (routing === 'board') {
+        // Even if the model emitted a web_search action, a board
+        // question is answered from the board. (Dec 14 bug: the
+        // "Daily focus" quick action — "What should I focus on
+        // today? Pick my top 3." — was routed to web search by broad
+        // keyword matching on "today"/"top", and on the free plan
+        // the model's answer was replaced with a paywall upsell.)
+        searchAction = undefined
+      } else if (!searchAction && routing === 'search') {
+        searchAction = { type: 'web_search' as const, payload: { query: buildSearchQuery(message) } }
+      } else if (!searchAction && /can'?t (?:browse|search|access)|don'?t have (?:access|real.time|the ability)|unable to (?:search|browse|access)/i.test(response.message)) {
+        // The model itself signaled it needs outside data to answer.
+        searchAction = { type: 'web_search' as const, payload: { query: buildSearchQuery(message) } }
       }
-      
+
       if (searchAction && searchAction.payload?.query) {
-        if (!hasFeature(state.subscription.tier, 'web_search')) {
-          addChat({ role: 'assistant', content: `I'd love to search the web for you! 🔍 Web search is available on the **Life Pilot** plan ($16.99/mo) and above. Tap the 👑 icon to upgrade and I'll find real-time products, news, prices, and more for you.` })
-          setIsTyping(false)
-          return
-        }
-        // Check daily search limit
+        const tier = effectiveTier(state)
+        const searchLimit = (await import('@/App')).TIER_LIMITS[tier].searchesPerDay
         const searchCountKey = 'lp-search-count-' + new Date().toDateString()
         const searchCount = parseInt(localStorage.getItem(searchCountKey) || '0')
-        const searchLimit = (await import('@/App')).TIER_LIMITS[state.subscription.tier].searchesPerDay
-        if (searchCount >= searchLimit) {
-          addChat({ role: 'assistant', content: `You've used your ${searchLimit} web searches for today. Your searches reset tomorrow! 🔍\n\nI can still help from my knowledge — what would you like to know?` })
-          setIsTyping(false)
-          return
-        }
-        localStorage.setItem(searchCountKey, String(searchCount + 1))
-        // Show searching indicator
-        addChat({ role: 'assistant', content: `🔍 Searching for "${searchAction.payload.query}"...` })
-        
-        try {
-          const searchRes = await fetch('/api/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: searchAction.payload.query, num: 5 }),
-          })
-          
-          if (!searchRes.ok) {
-            const errData = await searchRes.json().catch(() => ({}))
-            console.error('[LifePilot] Search API error:', searchRes.status, errData)
-            // Show the actual Google error to help debug
-            const errMsg = errData.error || `Search failed (${searchRes.status})`
-            addChat({ role: 'assistant', content: `Search couldn't complete: ${errMsg}. Let me help from what I know instead.` })
-            response = await generateAIResponse(message, state, state.chatHistory, sharedLists, undefined, coachingRef.current)
-            const otherActions2 = response.actions.filter(a => a.type !== 'web_search')
-            if (otherActions2.length > 0) executeActions(otherActions2)
-            addChat({ role: 'assistant', content: response.message })
-            setIsTyping(false)
-            return
+        const canSearch = hasFeature(tier, 'web_search') && searchCount < searchLimit
+
+        if (!canSearch) {
+          // Plan doesn't include search, or the daily cap is used
+          // up: never swap the answer for an upsell. Show the
+          // model's answer as-is; if it was only a search preamble,
+          // regenerate a real answer from the user's data and
+          // general knowledge.
+          if (isSearchPreamble(response.message)) {
+            response = await generateAIResponse(message + '\n[Web search is unavailable right now. Answer from the user\'s own data in your context and your general knowledge. If the question truly cannot be answered without a web search, say so in one brief, plain sentence — do not pitch an upgrade.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
           }
-          
-          const searchData = await searchRes.json()
-          
-          if (searchData.results && searchData.results.length > 0) {
-            const resultsText = searchData.results.map((r: any, i: number) => {
-              let entry = `${i + 1}. ${r.title}\n   Link: ${r.link}\n   ${r.snippet}`
-              if (r.price) entry += `\n   Price: $${r.price}`
-              return entry
-            }).join('\n\n')
-            
-            const searchContext = `The user asked: "${message}"\n\nI searched Google and found these REAL results:\n\n${resultsText}\n\nPresent these results helpfully. Use the REAL links from above. Include prices when shown. Offer to add items to their shared list or board. Format links as markdown [Title](url).`
-            
-            response = await generateAIResponse(searchContext, state, [
-              ...state.chatHistory.slice(-6),
-              { role: 'user' as const, content: message },
-            ], sharedLists, undefined, coachingRef.current)
-          } else if (searchData.error) {
-            console.error('[LifePilot] Search returned error:', searchData.error)
-            response = await generateAIResponse(message + '\n[Web search returned an error. Respond from your knowledge and mention the user can try again.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
-          } else {
-            response = await generateAIResponse(message + '\n[Web search found no results. Respond helpfully from your knowledge.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
+        } else {
+          localStorage.setItem(searchCountKey, String(searchCount + 1))
+
+          try {
+            const searchRes = await fetch('/api/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: searchAction.payload.query, num: 5 }),
+            })
+
+            if (!searchRes.ok) {
+              const errData = await searchRes.json().catch(() => ({}))
+              console.error('[LifePilot] Search API error:', searchRes.status, errData)
+              response = await generateAIResponse(message, state, state.chatHistory, sharedLists, undefined, coachingRef.current)
+            } else {
+              const searchData = await searchRes.json()
+
+              if (searchData.results && searchData.results.length > 0) {
+                const resultsText = searchData.results.map((r: any, i: number) => {
+                  let entry = `${i + 1}. ${r.title}\n   Link: ${r.link}\n   ${r.snippet}`
+                  if (r.price) entry += `\n   Price: $${r.price}`
+                  return entry
+                }).join('\n\n')
+
+                const searchContext = `The user asked: "${message}"\n\nI searched Google and found these REAL results:\n\n${resultsText}\n\nPresent these results helpfully. Use the REAL links from above. Include prices when shown. Offer to add items to their shared list or board. Format links as markdown [Title](url).`
+
+                response = await generateAIResponse(searchContext, state, [
+                  ...state.chatHistory.slice(-6),
+                  { role: 'user' as const, content: message },
+                ], sharedLists, undefined, coachingRef.current)
+              } else if (searchData.error) {
+                console.error('[LifePilot] Search returned error:', searchData.error)
+                response = await generateAIResponse(message + '\n[Web search returned an error. Respond from your knowledge and mention the user can try again.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
+              } else {
+                response = await generateAIResponse(message + '\n[Web search found no results. Respond helpfully from your knowledge.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
+              }
+            }
+          } catch (searchErr: any) {
+            console.error('[LifePilot] Search exception:', searchErr?.message)
+            response = await generateAIResponse(message + '\n[Web search is temporarily unavailable. Respond from your knowledge.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
           }
-        } catch (searchErr: any) {
-          console.error('[LifePilot] Search exception:', searchErr?.message)
-          response = await generateAIResponse(message + '\n[Web search is temporarily unavailable. Respond from your knowledge.]', state, state.chatHistory, sharedLists, undefined, coachingRef.current)
         }
-        
-        // Remove the "Searching..." message
-        // We'll just add the real response — the searching message stays as context
       }
       
       // If the model hit the output cap, its reply — and the actions
@@ -1290,7 +1274,7 @@ export function ChatView(props: Props) {
             {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
           <button onClick={() => {
-              if (!hasFeature(state.subscription.tier, 'document_scanning')) {
+              if (!hasFeature(effectiveTier(state), 'document_scanning')) {
                 toast.error('Document scanning is available on the Life Pilot plan and above. Tap 👑 to upgrade.')
                 return
               }
@@ -1298,7 +1282,7 @@ export function ChatView(props: Props) {
             }} disabled={isTyping || analyzing}
             className="icon-btn h-9 w-9 rounded-xl flex items-center justify-center flex-none hover:bg-stone-100 text-stone-600 hover:text-stone-600 transition-all disabled:opacity-20 relative">
             <Paperclip className="w-4 h-4" />
-            {!hasFeature(state.subscription.tier, 'document_scanning') && <Lock className="w-2.5 h-2.5 absolute -top-0.5 -right-0.5 text-amber-500" />}
+            {!hasFeature(effectiveTier(state), 'document_scanning') && <Lock className="w-2.5 h-2.5 absolute -top-0.5 -right-0.5 text-amber-500" />}
           </button>
           <Textarea value={input} onChange={e => setInput(e.target.value)} onKeyDown={handleKeyDown}
             placeholder={isListening ? "Speak now..." : analyzing ? "Analyzing..." : "Tell me what to do..."}

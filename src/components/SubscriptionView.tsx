@@ -32,6 +32,15 @@ const NATIVE_PRODUCTS: Record<string, { monthly: string; annual?: string }> = {
   enterprise: { monthly: 'guided_monthly' },
 }
 
+// Annual savings vs paying monthly, per tier — the store price
+// strings carry no savings label, so it is appended here. Life Pilot
+// annual ($159.99 vs $203.88) saves 22%; Inner Circle annual
+// ($329.99 vs $419.88) saves 21%. Keep in step with the web literals.
+const NATIVE_ANNUAL_SAVINGS: Record<string, string> = {
+  pro: 'save 22%',
+  premium: 'save 21%',
+}
+
 const TIERS = [
   {
     id: 'free' as SubscriptionTier,
@@ -47,7 +56,7 @@ const TIERS = [
     id: 'pro' as SubscriptionTier,
     name: 'Life Pilot',
     price: '$16.99/mo',
-    annual: '$159/yr (save 22%)',
+    annual: '$159.99/yr (save 22%)',
     icon: '⚡',
     color: 'border-amber-300 ring-2 ring-amber-100',
     popular: true,
@@ -294,7 +303,7 @@ export function SubscriptionView({
           const nativeMonthlyPrice = isNative && nativeMonthlyId ? storePriceFor(nativeMonthlyId) : undefined
           const nativeAnnualPrice = isNative && nativeAnnualId ? storePriceFor(nativeAnnualId) : undefined
           const displayPrice = nativeMonthlyPrice ? `${nativeMonthlyPrice}/mo` : tier.price
-          const displayAnnual = nativeAnnualPrice ? `${nativeAnnualPrice}/yr (save 21%)` : tier.annual
+          const displayAnnual = nativeAnnualPrice ? `${nativeAnnualPrice}/yr (${NATIVE_ANNUAL_SAVINGS[tier.id] || 'save 21%'})` : tier.annual
           return (
             <div key={tier.id} className={`bg-white rounded-2xl border-2 p-5 shadow-sm relative ${isCurrent ? 'border-emerald-300 ring-2 ring-emerald-100' : tier.color}`}>
               {tier.popular && !isCurrent && (
